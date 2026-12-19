@@ -392,7 +392,7 @@
       const STATUS_COLUMN = 1;
 
       // Địa chỉ Cloudflare Worker để kiểm tra phía server (chuyển hướng, mã HTTP, tiêu đề, nội dung).
-      // Ví dụ: "https://a.harold-a26.workers.dev/". Để "" nếu chưa dùng (chỉ test kết nối từ điện thoại).
+      // Ví dụ: "https://a.harold-a26.workers.dev". Để "" nếu chưa dùng (chỉ test kết nối từ điện thoại).
       const WORKER_URL = "https://a.harold-a26.workers.dev";
 
       const TIMEOUT_MS = 10000; // quá thời gian này tính là lỗi
@@ -617,7 +617,11 @@
         const srvReach = s.ok && !dead;
 
         if (p.status === "bad") {
-          if (srvReach)
+          if (s.ok && s.expiredPath)
+            r.why =
+              "Điện thoại này không vào được. Server thấy: " +
+              s.flags.join("; ");
+          else if (srvReach)
             r.why =
               "Điện thoại này không vào được nhưng server vào được → nhiều khả năng bị chặn theo nhà mạng / vùng";
           else if (dead)
@@ -638,8 +642,14 @@
             r,
             "Server nhận mã HTTP " + s.status + " → link hết hạn hoặc hỏng",
           );
+        if (s.ok && s.expiredPath) return warn(r, s.flags.join("; "));
         if (s.ok && s.offsite)
-          return warn(r, "Bị chuyển sang tên miền khác: " + s.finalHost);
+          return warn(
+            r,
+            "Bị chuyển sang tên miền khác: " +
+              s.finalHost +
+              (s.finalPath && s.finalPath !== "/" ? s.finalPath : ""),
+          );
         if (s.ok && s.flags && s.flags.length)
           return warn(r, s.flags.join("; "));
         return r;
@@ -653,39 +663,52 @@
         return combine(url, p, s);
       }
 
-      // Tiêu đề trang khác với đa số các link còn lại → nghi link hết hạn / sai trang
+      // Đối chiếu giữa các link: đường dẫn cuối hoặc tiêu đề trang khác đa số → nghi hết hạn / sai trang
       function applyTitleCheck() {
         results.forEach((r) => {
-          if (r && r.titleOdd) {
-            r.titleOdd = false;
+          if (r && r.odd) {
+            r.odd = false;
             r.status = "ok";
             r.why = "";
           }
         });
-        const titled = results.filter(
-          (r) =>
-            r &&
-            r.server &&
-            r.server.ok &&
-            r.server.title &&
-            r.server.status < 400,
+        const okSrv = results.filter(
+          (r) => r && r.server && r.server.ok && r.server.status < 400,
         );
+        if (okSrv.length < 5) return;
+        const top = (arr, f) => {
+          const cnt = {};
+          arr.forEach((r) => {
+            const k = f(r);
+            cnt[k] = (cnt[k] || 0) + 1;
+          });
+          const e = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0];
+          return e[1] / arr.length >= 0.5 ? e[0] : null;
+        };
+        const topPath = top(okSrv, (r) => r.server.finalPath || "/");
+        if (topPath !== null)
+          okSrv.forEach((r) => {
+            const p = r.server.finalPath || "/";
+            if (r.status === "ok" && p !== topPath) {
+              r.status = "warn";
+              r.odd = true;
+              r.why =
+                'Đường dẫn cuối "' + p + '" khác đa số ("' + topPath + '")';
+            }
+          });
+        const titled = okSrv.filter((r) => r.server.title);
         if (titled.length < 5) return;
-        const cnt = {};
-        titled.forEach(
-          (r) => (cnt[r.server.title] = (cnt[r.server.title] || 0) + 1),
-        );
-        const [top, n] = Object.entries(cnt).sort((a, b) => b[1] - a[1])[0];
-        if (n / titled.length < 0.5) return;
+        const topTitle = top(titled, (r) => r.server.title);
+        if (topTitle === null) return;
         titled.forEach((r) => {
-          if (r.status === "ok" && r.server.title !== top) {
+          if (r.status === "ok" && r.server.title !== topTitle) {
             r.status = "warn";
-            r.titleOdd = true;
+            r.odd = true;
             r.why =
               'Tiêu đề trang khác đa số ("' +
               r.server.title +
               '" so với "' +
-              top +
+              topTitle +
               '")';
           }
         });
@@ -747,6 +770,7 @@
                   s.status +
                   " · " +
                   s.finalHost +
+                  (s.finalPath && s.finalPath !== "/" ? s.finalPath : "") +
                   (s.title ? ' · "' + s.title + '"' : "")
               : "Server thấy: " + s.error,
           );
